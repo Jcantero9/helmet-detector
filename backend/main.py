@@ -1,7 +1,8 @@
 import os
 import base64
+import asyncio
 from pathlib import Path
-from fastapi import FastAPI, File, UploadFile, HTTPException
+from fastapi import FastAPI, File, UploadFile, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -65,10 +66,37 @@ async def detect_frame(request: FrameRequest):
         if "," in image_data:
             image_data = image_data.split(",")[1]
         image_bytes = base64.b64decode(image_data)
-        result = detector.detect_frame(image_bytes)
+        result = detector.detect_image(image_bytes)
         return JSONResponse(content=result)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error en detección: {str(e)}")
+
+
+def _ws_process(frame_bytes: bytes) -> bytes:
+    """Devuelve [4B json_len][json stats][jpeg anotado] en un solo mensaje binario."""
+    import json, struct
+    jpeg, class_counts = detector.detect_frame_annotated(frame_bytes)
+    stats = json.dumps({
+        "class_counts": class_counts,
+        "total": sum(class_counts.values()),
+    }).encode()
+    return struct.pack(">I", len(stats)) + stats + jpeg
+
+
+@app.websocket("/ws/detect")
+async def websocket_detect(websocket: WebSocket):
+    """Recibe frames JPEG binarios, devuelve imagen anotada + stats en un mensaje."""
+    await websocket.accept()
+    loop = asyncio.get_event_loop()
+    try:
+        while True:
+            frame_bytes = await websocket.receive_bytes()
+            payload = await loop.run_in_executor(None, _ws_process, frame_bytes)
+            await websocket.send_bytes(payload)
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":

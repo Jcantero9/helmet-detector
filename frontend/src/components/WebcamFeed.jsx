@@ -1,142 +1,146 @@
 import { useState, useRef, useCallback, useEffect } from 'react'
-import { detectFrame } from '../services/api'
-
-const COLORS = {
-  helmet: '#2d8a4e',
-  no_helmet: '#c0392b',
-}
+import { WS_BASE } from '../services/api'
 
 export default function WebcamFeed() {
-  const videoRef = useRef(null)
-  const canvasRef = useRef(null)
-  const streamRef = useRef(null)
-  const animFrameRef = useRef(null)
+  const videoRef   = useRef(null)
+  const imgRef     = useRef(null)
+  const streamRef  = useRef(null)
+  const wsRef      = useRef(null)
   const runningRef = useRef(false)
+  const animRef    = useRef(null)
+  const pendingRef = useRef(0)
+  const prevUrlRef = useRef(null)
 
-  const [isRunning, setIsRunning] = useState(false)
-  const [error, setError] = useState(null)
-  const [liveStats, setLiveStats] = useState({ total: 0, helmet: 0, nohelmet: 0, fps: 0 })
+  const [isRunning, setIsRunning]       = useState(false)
+  const [error, setError]               = useState(null)
+  const [liveStats, setLiveStats]       = useState({ total: 0, helmet: 0, nohelmet: 0, fps: 0 })
   const [unsafeDetected, setUnsafeDetected] = useState(false)
   const frameCountRef = useRef(0)
-  const fpsTimerRef = useRef(0)
+  const fpsTimerRef   = useRef(0)
 
-  const drawDetections = useCallback((detections, videoEl, canvasEl) => {
-    const ctx = canvasEl.getContext('2d')
-    ctx.clearRect(0, 0, canvasEl.width, canvasEl.height)
-
-    const displayWidth = videoEl.videoWidth
-    const displayHeight = videoEl.videoHeight
-    canvasEl.width = displayWidth
-    canvasEl.height = displayHeight
-
-    detections.forEach((det) => {
-      const [x1, y1, x2, y2] = det.bbox
-      const color = COLORS[det.class] || '#2c5282'
-
-      ctx.strokeStyle = color
-      ctx.lineWidth = 3
-      ctx.strokeRect(x1, y1, x2 - x1, y2 - y1)
-
-      const label = `${det.class} ${(det.confidence * 100).toFixed(0)}%`
-      ctx.font = 'bold 14px Inter, system-ui, sans-serif'
-      const textMetrics = ctx.measureText(label)
-      const textWidth = textMetrics.width + 10
-      const textHeight = 22
-
-      ctx.fillStyle = color
-      ctx.fillRect(x1, y1 - textHeight - 4, textWidth, textHeight)
-
-      ctx.fillStyle = '#fff'
-      ctx.fillText(label, x1 + 5, y1 - 8)
-    })
-  }, [])
-
-  const processFrame = useCallback(async () => {
-    if (!videoRef.current || !canvasRef.current || !runningRef.current) return
-
-    const video = videoRef.current
-    const canvas = canvasRef.current
-
-    const tempCanvas = document.createElement('canvas')
-    tempCanvas.width = video.videoWidth
-    tempCanvas.height = video.videoHeight
-    const tempCtx = tempCanvas.getContext('2d')
-    tempCtx.drawImage(video, 0, 0)
-
-    const base64 = tempCanvas.toDataURL('image/jpeg', 0.7)
+  // Decodifica el payload binario: [4B json_len][json][jpeg]
+  const handleMessage = useCallback((e) => {
+    pendingRef.current = Math.max(0, pendingRef.current - 1)
 
     try {
-      const data = await detectFrame(base64)
+      if (!(e.data instanceof ArrayBuffer)) return
 
-      drawDetections(data.detections, video, canvas)
+      const buf     = e.data
+      const view    = new DataView(buf)
+      const jsonLen = view.getUint32(0, false)
 
-      const hasNoHelmet = (data.class_counts['no_helmet'] || 0) > 0
-      setUnsafeDetected(hasNoHelmet)
+      if (jsonLen > buf.byteLength - 4) return  // payload corrupto
 
-      frameCountRef.current++
-      const now = Date.now()
-      if (now - fpsTimerRef.current >= 1000) {
-        setLiveStats({
-          total: data.total,
-          helmet: data.class_counts['helmet'] || 0,
-          nohelmet: data.class_counts['no_helmet'] || 0,
-          fps: frameCountRef.current,
-        })
-        frameCountRef.current = 0
-        fpsTimerRef.current = now
+      const jsonBytes = new Uint8Array(buf, 4, jsonLen)
+      const jpegBytes = new Uint8Array(buf, 4 + jsonLen)
+
+      // Actualizar stats y alarma
+      try {
+        const stats  = JSON.parse(new TextDecoder().decode(jsonBytes))
+        const counts = stats.class_counts || {}
+        setUnsafeDetected((counts['no_helmet'] || 0) > 0)
+        frameCountRef.current++
+        const now = Date.now()
+        if (now - fpsTimerRef.current >= 1000) {
+          setLiveStats({
+            total:    stats.total || 0,
+            helmet:   counts['helmet']    || 0,
+            nohelmet: counts['no_helmet'] || 0,
+            fps:      frameCountRef.current,
+          })
+          frameCountRef.current = 0
+          fpsTimerRef.current   = now
+        }
+      } catch { /* ignorar JSON malformado */ }
+
+      // Mostrar JPEG anotado
+      if (jpegBytes.byteLength > 0) {
+        const blob   = new Blob([jpegBytes], { type: 'image/jpeg' })
+        const newUrl = URL.createObjectURL(blob)
+        if (imgRef.current) imgRef.current.src = newUrl
+        if (prevUrlRef.current) URL.revokeObjectURL(prevUrlRef.current)
+        prevUrlRef.current = newUrl
       }
-    } catch {
-      // silently ignore frame errors
+    } catch { /* ignorar errores de parseo */ }
+
+    if (runningRef.current) {
+      animRef.current = requestAnimationFrame(sendFrame)
+    }
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const sendFrame = useCallback(() => {
+    if (!runningRef.current) return
+    const video = videoRef.current
+    const ws    = wsRef.current
+    if (!video || !ws || ws.readyState !== WebSocket.OPEN || pendingRef.current >= 2) {
+      animRef.current = requestAnimationFrame(sendFrame)
+      return
     }
 
-    setTimeout(() => {
-      if (runningRef.current) {
-        animFrameRef.current = requestAnimationFrame(processFrame)
+    if (!video.videoWidth || !video.videoHeight) {
+      animRef.current = requestAnimationFrame(sendFrame)
+      return
+    }
+
+    const tmp = document.createElement('canvas')
+    tmp.width  = video.videoWidth
+    tmp.height = video.videoHeight
+    tmp.getContext('2d').drawImage(video, 0, 0)
+
+    pendingRef.current++
+    tmp.toBlob((blob) => {
+      if (blob && wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(blob)
+      } else {
+        pendingRef.current--
       }
-    }, 125)
-  }, [drawDetections])
+    }, 'image/jpeg', 0.55)
+  }, [])
+
+  const connectWebSocket = useCallback(() => {
+    const ws = new WebSocket(`${WS_BASE}/ws/detect`)
+    ws.binaryType = 'arraybuffer'
+    wsRef.current = ws
+
+    ws.onopen    = () => { animRef.current = requestAnimationFrame(sendFrame) }
+    ws.onmessage = handleMessage
+    ws.onerror   = () => { pendingRef.current = 0 }
+    ws.onclose   = () => { pendingRef.current = 0 }
+  }, [sendFrame, handleMessage])
 
   const startCamera = useCallback(async () => {
     setError(null)
     setUnsafeDetected(false)
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
+        video: { width: { ideal: 320 }, height: { ideal: 240 }, facingMode: 'user' },
         audio: false,
       })
-
       if (videoRef.current) {
         videoRef.current.srcObject = stream
         streamRef.current = stream
         runningRef.current = true
         setIsRunning(true)
-
+        fpsTimerRef.current = Date.now()
         videoRef.current.onloadedmetadata = () => {
           videoRef.current.play()
-          animFrameRef.current = requestAnimationFrame(processFrame)
+          connectWebSocket()
         }
       }
     } catch (err) {
       setError(`No se pudo acceder a la camara: ${err.message}`)
     }
-  }, [processFrame])
+  }, [connectWebSocket])
 
   const stopCamera = useCallback(() => {
     runningRef.current = false
-    if (animFrameRef.current) {
-      cancelAnimationFrame(animFrameRef.current)
-    }
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop())
-      streamRef.current = null
-    }
-    if (videoRef.current) {
-      videoRef.current.srcObject = null
-    }
-    if (canvasRef.current) {
-      const ctx = canvasRef.current.getContext('2d')
-      ctx.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height)
-    }
+    pendingRef.current = 0
+    if (animRef.current)   cancelAnimationFrame(animRef.current)
+    if (wsRef.current)     wsRef.current.close()
+    if (streamRef.current) streamRef.current.getTracks().forEach((t) => t.stop())
+    if (videoRef.current)  videoRef.current.srcObject = null
+    if (imgRef.current)    imgRef.current.src = ''
+    if (prevUrlRef.current) { URL.revokeObjectURL(prevUrlRef.current); prevUrlRef.current = null }
     setIsRunning(false)
     setUnsafeDetected(false)
     setLiveStats({ total: 0, helmet: 0, nohelmet: 0, fps: 0 })
@@ -145,10 +149,10 @@ export default function WebcamFeed() {
   useEffect(() => {
     return () => {
       runningRef.current = false
-      if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current)
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((t) => t.stop())
-      }
+      if (animRef.current)   cancelAnimationFrame(animRef.current)
+      if (wsRef.current)     wsRef.current.close()
+      if (streamRef.current) streamRef.current.getTracks().forEach((t) => t.stop())
+      if (prevUrlRef.current) URL.revokeObjectURL(prevUrlRef.current)
     }
   }, [])
 
@@ -160,14 +164,15 @@ export default function WebcamFeed() {
 
       <div className="webcam-container">
         <div className="webcam-wrapper">
-          <video
-            ref={videoRef}
-            autoPlay
-            playsInline
-            muted
-            style={{ display: 'block' }}
+          {/* Video oculto: solo fuente para capturar frames */}
+          <video ref={videoRef} autoPlay playsInline muted style={{ display: 'none' }} />
+
+          {/* Imagen anotada que devuelve el servidor */}
+          <img
+            ref={imgRef}
+            alt="deteccion en vivo"
+            style={{ display: isRunning ? 'block' : 'none', width: '100%' }}
           />
-          <canvas ref={canvasRef} />
 
           {unsafeDetected && (
             <div className="alarm-overlay">
@@ -185,22 +190,16 @@ export default function WebcamFeed() {
 
         <div className="webcam-controls">
           {!isRunning ? (
-            <button className="btn btn-primary" onClick={startCamera}>
-              Iniciar camara
-            </button>
+            <button className="btn btn-primary" onClick={startCamera}>Iniciar camara</button>
           ) : (
-            <button className="btn btn-danger" onClick={stopCamera}>
-              Detener
-            </button>
+            <button className="btn btn-danger" onClick={stopCamera}>Detener</button>
           )}
         </div>
 
         {isRunning && (
           <div className="webcam-stats">
             <div className="webcam-stat">
-              <div className="stat-number" style={{ color: 'var(--accent)' }}>
-                {liveStats.fps}
-              </div>
+              <div className="stat-number" style={{ color: 'var(--accent)' }}>{liveStats.fps}</div>
               <div className="stat-label">FPS</div>
             </div>
             <div className="webcam-stat">
@@ -208,15 +207,11 @@ export default function WebcamFeed() {
               <div className="stat-label">Detecciones</div>
             </div>
             <div className="webcam-stat">
-              <div className="stat-number" style={{ color: 'var(--success)' }}>
-                {liveStats.helmet}
-              </div>
+              <div className="stat-number" style={{ color: 'var(--success)' }}>{liveStats.helmet}</div>
               <div className="stat-label">Helmet</div>
             </div>
             <div className="webcam-stat">
-              <div className="stat-number" style={{ color: 'var(--danger)' }}>
-                {liveStats.nohelmet}
-              </div>
+              <div className="stat-number" style={{ color: 'var(--danger)' }}>{liveStats.nohelmet}</div>
               <div className="stat-label">No Helmet</div>
             </div>
           </div>

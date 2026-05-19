@@ -1,5 +1,8 @@
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000'
 
+// WebSocket URL: https → wss, http → ws
+export const WS_BASE = API_BASE.replace(/^https/, 'wss').replace(/^http/, 'ws')
+
 /**
  * Send an image file to the backend for detection.
  * @param {File} file - The image file

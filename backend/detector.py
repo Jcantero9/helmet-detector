@@ -14,6 +14,9 @@ class HelmetDetector:
     def __init__(self, model_path: str):
         self.model = YOLO(model_path)
         self.class_names = self.model.names
+        # Warmup: fuerza la compilación JIT de PyTorch en el arranque
+        dummy = np.zeros((320, 320, 3), dtype=np.uint8)
+        self.model(dummy, imgsz=320, verbose=False)
 
     def detect_image(self, image_bytes: bytes, conf_thresh: float = 0.25, iou_thresh: float = 0.45):
         """Run detection on an image bytes, return annotated image (base64) + detection data."""
@@ -63,42 +66,22 @@ class HelmetDetector:
             "inference_time": round(elapsed, 4)
         }
 
-    def detect_frame(self, image_bytes: bytes, conf_thresh: float = 0.25, iou_thresh: float = 0.45):
-        """Run detection on a webcam frame, return only detection data (no image)."""
+    def detect_frame_annotated(self, image_bytes: bytes, conf_thresh: float = 0.25, iou_thresh: float = 0.45):
+        """Run detection on a webcam frame, return annotated JPEG bytes + class_counts para alarma."""
         nparr = np.frombuffer(image_bytes, np.uint8)
         img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
         if img is None:
-            return {"detections": [], "total": 0, "class_counts": {}, "inference_time": 0}
+            return b"", {}
 
-        start = time.time()
-        results = self.model(img, conf=conf_thresh, iou=iou_thresh, verbose=False)
-        elapsed = time.time() - start
-
+        results = self.model(img, imgsz=320, conf=conf_thresh, iou=iou_thresh, verbose=False)
         result = results[0]
-        boxes = result.boxes
 
-        detections = []
         class_counts = {}
-
-        if boxes is not None and len(boxes) > 0:
-            for i in range(len(boxes)):
-                box = boxes[i]
-                cls_id = int(box.cls[0])
-                conf = float(box.conf[0])
-                bbox = box.xyxy[0].tolist()
-                cls_name = self.class_names.get(cls_id, str(cls_id))
-
-                detections.append({
-                    "class": cls_name,
-                    "confidence": round(conf, 4),
-                    "bbox": [round(x, 2) for x in bbox]
-                })
-
+        if result.boxes is not None:
+            for box in result.boxes:
+                cls_name = self.class_names.get(int(box.cls[0]), "")
                 class_counts[cls_name] = class_counts.get(cls_name, 0) + 1
 
-        return {
-            "detections": detections,
-            "total": len(detections),
-            "class_counts": class_counts,
-            "inference_time": round(elapsed, 4)
-        }
+        annotated = result.plot()
+        _, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        return buf.tobytes(), class_counts

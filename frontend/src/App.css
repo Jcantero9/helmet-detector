@@ -466,6 +466,14 @@ a {
   max-height: 540px;
 }
 
+.webcam-wrapper img {
+  display: block;
+  width: 100%;
+  max-height: 540px;
+  border-radius: 4px;
+  object-fit: contain;
+}
+
 .webcam-placeholder {
   position: absolute;
   color: var(--text-muted);
