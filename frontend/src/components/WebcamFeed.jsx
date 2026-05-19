@@ -1,6 +1,8 @@
 import { useState, useRef, useCallback, useEffect } from 'react'
 import { WS_BASE } from '../services/api'
 
+const isCloud = !WS_BASE.includes('localhost')
+
 export default function WebcamFeed() {
   const videoRef   = useRef(null)
   const imgRef     = useRef(null)
@@ -112,8 +114,10 @@ export default function WebcamFeed() {
     setError(null)
     setUnsafeDetected(false)
     try {
+      const videoWidth  = isCloud ? 224 : 320
+      const videoHeight = isCloud ? 168 : 240
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 320 }, height: { ideal: 240 }, facingMode: 'user' },
+        video: { width: { ideal: videoWidth }, height: { ideal: videoHeight }, facingMode: 'user' },
         audio: false,
       })
       if (videoRef.current) {

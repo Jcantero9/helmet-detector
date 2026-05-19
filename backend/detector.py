@@ -73,7 +73,8 @@ class HelmetDetector:
         if img is None:
             return b"", {}
 
-        results = self.model(img, imgsz=320, conf=conf_thresh, iou=iou_thresh, verbose=False)
+        imgsz = int(os.environ.get("IMGSZ", "320"))
+        results = self.model(img, imgsz=imgsz, conf=conf_thresh, iou=iou_thresh, verbose=False)
         result = results[0]
 
         class_counts = {}
