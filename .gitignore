@@ -1,0 +1,38 @@
+# Modelo (sube a HF Space por separado con git lfs, NO al repo de GitHub)
+*.pt
+*.pth
+*.onnx
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.env
+.venv/
+venv/
+
+# Node
+frontend/node_modules/
+frontend/dist/
+frontend/.env.local
+
+# Datasets y runs de entrenamiento (demasiado grandes)
+runs/
+datasets/
+roboflow-helmet-custom/
+construction-safety-gsnvb-3/
+proyecto con dataset diferente/annotations/
+proyecto con dataset diferente/hardhat-*/
+proyecto con dataset diferente/helmet-*/
+proyecto con dataset diferente/hardhat-custom/
+proyecto con dataset diferente/construction-ppe/
+proyecto con dataset diferente/images/
+*.yaml
+
+# Reportes generados
+proyecto para entrega/Reporte_Tecnico_*.pdf
+proyecto para entrega/Reporte_Tecnico_*.docx
+
+# OS
+.DS_Store
+Thumbs.db
